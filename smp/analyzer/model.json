@@ -6,8 +6,11 @@
     "description_model": "gemini-3.5-flash",
     "description_prompt_version": "8d3a7a981f0c"
   },
-  "label": "top 20% of popularity within the post's account-size group",
-  "base_rate": 0.20166128287955698,
+  "target": "residual: popularity minus the popularity expected from the account's size",
+  "label": "top 20% by residual",
+  "base_rate": 0.20027688047992617,
+  "resid_sd": 2.1781207572204746,
+  "res_cut": 1.947391035585184,
   "group_model": {
     "intercept": 3.8652848137945757,
     "coef": {
@@ -16,122 +19,300 @@
       "user_video_count": -1.259684151789822
     }
   },
-  "group_edges": [
-    3.7520349810349227,
-    6.794895729672944,
-    7.868204397074946,
-    8.758351620596214,
-    9.70654486813123,
-    13.91283591627592
-  ],
-  "group_cutoffs": {
-    "1": 7.464,
-    "2": 9.936,
-    "3": 10.64,
-    "4": 11.218,
-    "5": 11.79
+  "intercept": -1.405421481591749e-16,
+  "top20_model": {
+    "intercept": -1.4633014888639184,
+    "coef": 1.0232449650417463
   },
-  "intercept": -1.438668683362092,
+  "pred_quantiles": [
+    -0.8361601843252124,
+    -0.7763563331548595,
+    -0.7601943141801821,
+    -0.7436879816610412,
+    -0.7308030398235437,
+    -0.7156291293271324,
+    -0.7000887825865658,
+    -0.6894530693180357,
+    -0.6794597080583391,
+    -0.6692210936053545,
+    -0.6566679715076076,
+    -0.6442374746511865,
+    -0.629905838869687,
+    -0.6186374014512236,
+    -0.606463030045929,
+    -0.5968104126030713,
+    -0.5806062629481892,
+    -0.571650242828502,
+    -0.5592004647571438,
+    -0.5448406420289852,
+    -0.5288214844910253,
+    -0.5137068297945669,
+    -0.49624589195380975,
+    -0.4699505152383911,
+    -0.45149907867721656,
+    -0.42626802386502993,
+    -0.4085967875640573,
+    -0.3893462078141792,
+    -0.3645140173585109,
+    -0.35298486037636,
+    -0.33533013275664975,
+    -0.31383636462535275,
+    -0.2910711071273096,
+    -0.27411857017009467,
+    -0.2539498010353366,
+    -0.23969558710764519,
+    -0.21265161957630413,
+    -0.19469644112867032,
+    -0.17556267646991505,
+    -0.15487789494667054,
+    -0.1362302147428852,
+    -0.12032137986752901,
+    -0.10775990403531661,
+    -0.09703287966929286,
+    -0.08163514528434654,
+    -0.06559633063642878,
+    -0.05552412925447279,
+    -0.04692157567154072,
+    -0.03591091038414189,
+    -0.02696115575955576,
+    -0.015561489187594315,
+    -0.010052161561652803,
+    9.142510468008306e-05,
+    0.013334854495711729,
+    0.022100499457493383,
+    0.03521755345612615,
+    0.04474376786865229,
+    0.05511112976010923,
+    0.06699868082635048,
+    0.07874398653943568,
+    0.08956855158837251,
+    0.10221617328863973,
+    0.11641398255403686,
+    0.13531306404706142,
+    0.14787839312203657,
+    0.16381250478790355,
+    0.1771858287908691,
+    0.19769991048740562,
+    0.21088429839313583,
+    0.2276968071939343,
+    0.24320834944127404,
+    0.26576847005730175,
+    0.2809305387286689,
+    0.2966004200374101,
+    0.31157793377993676,
+    0.3356582706831841,
+    0.35317947284326884,
+    0.37848332891330494,
+    0.38999234028050805,
+    0.407628446115698,
+    0.42224981627270003,
+    0.43793871893293834,
+    0.44983566033600897,
+    0.46824382694814726,
+    0.4881109264141675,
+    0.5079892382523394,
+    0.5309868631441336,
+    0.5568474271910943,
+    0.5966965112827501,
+    0.6260213298398732,
+    0.6696504119768736,
+    0.7046278681437514,
+    0.7476926858509171,
+    0.7850264551098621,
+    0.8465882889848912,
+    0.9156499345311063,
+    0.9805511793516569,
+    1.0925031579562767,
+    1.2245255412816187,
+    1.4095074014711417,
+    2.0732597058655857
+  ],
   "rules": [
     {
       "id": "r04",
       "question": "Is the video shot entirely from a first-person perspective, top-down angle, or off-camera viewpoint where the creator's face is never visible to the audience?",
-      "weight": 0.25728862232322175,
+      "weight": 0.316047991637352,
       "direction": "helps",
       "share_yes": 0.45085371481310565,
-      "hit_rate_yes": 0.2599795291709314,
-      "hit_rate_no": 0.15378151260504203,
-      "selection_freq": 0.57,
+      "resid_yes": 0.34793813131354123,
+      "resid_no": -0.2856601296582606,
+      "hit_rate_yes": 0.2671443193449335,
+      "hit_rate_no": 0.1453781512605042,
+      "selection_freq": 0.95,
       "fold_support": 1,
       "mean": 0.42141209044762346,
       "sd": 0.4110540441590836
     },
     {
-      "id": "r03",
-      "question": "Does the video feature close-up footage of hands interacting with food, materials, or objects accompanied by tactile ASMR sound effects (such as scraping, crunching, tapping, or pouring)?",
-      "weight": 0.18650669572127612,
-      "direction": "helps",
-      "share_yes": 0.09229349330872173,
-      "hit_rate_yes": 0.335,
-      "hit_rate_no": 0.18810371123538383,
-      "selection_freq": 0.66,
-      "fold_support": 0,
-      "mean": 0.13626211352099676,
-      "sd": 0.23403970663026225
-    },
-    {
       "id": "r01",
-      "question": "Does the video include a spoken voiceover narration where the creator explicitly lists ingredients, measurements, or step-by-step instructions for preparing a meal or recipe?",
-      "weight": 0.175869089961842,
+      "question": "Does the creator's spoken or written language prominently feature culturally specific internet slang, exaggerated meme references, or hyperbolic hype terminology (e.g., 'gatekeeping', 'S-tier', 'bussin', 'fye') to describe the content?",
+      "weight": 0.26188958653574923,
       "direction": "helps",
-      "share_yes": 0.04522381172127365,
-      "hit_rate_yes": 0.41836734693877553,
-      "hit_rate_no": 0.19139681005316578,
-      "selection_freq": 0.75,
+      "share_yes": 0.07844946931241348,
+      "resid_yes": 0.4444305711187306,
+      "resid_no": -0.03783334856794419,
+      "hit_rate_yes": 0.23529411764705882,
+      "hit_rate_no": 0.19729594391587382,
+      "selection_freq": 1.0,
       "fold_support": 1,
-      "mean": 0.05713428703276419,
-      "sd": 0.19020609707978656
+      "mean": 0.18753576372865713,
+      "sd": 0.172925427226673
     },
     {
       "id": "r02",
-      "question": "Does the video entirely avoid showing a person's face clearly on camera, focusing instead on hands, physical objects, environments, or scenery for the full duration of the clip?",
-      "weight": 0.0992393718554201,
+      "question": "Does the text overlay, caption, or voiceover explicitly frame the video as a time-saving 'hack,' 'tip,' or an 'easy/lazy' solution to a common everyday task?",
+      "weight": 0.2501005949953523,
       "direction": "helps",
-      "share_yes": 0.39640055376095984,
-      "hit_rate_yes": 0.2689173457508731,
-      "hit_rate_no": 0.15749235474006115,
-      "selection_freq": 0.68,
+      "share_yes": 0.06322104291647439,
+      "resid_yes": 0.6899775348541138,
+      "resid_no": -0.046564986342371405,
+      "hit_rate_yes": 0.34306569343065696,
+      "hit_rate_no": 0.19064039408866995,
+      "selection_freq": 0.99,
       "fold_support": 1,
-      "mean": 0.40408398707891086,
-      "sd": 0.42813024262123384
+      "mean": 0.09077065066912783,
+      "sd": 0.17886765529840684
+    },
+    {
+      "id": "r03",
+      "question": "Does the background audio consist of a slow-paced, acoustic, or ambient music track specifically used to create a peaceful, sentimental, or cozy atmosphere?",
+      "weight": 0.16884972038292548,
+      "direction": "helps",
+      "share_yes": 0.15828334102445776,
+      "resid_yes": 0.394139935244162,
+      "resid_no": -0.07411732334909425,
+      "hit_rate_yes": 0.282798833819242,
+      "hit_rate_no": 0.18475877192982457,
+      "selection_freq": 0.96,
+      "fold_support": 1,
+      "mean": 0.1814536225196124,
+      "sd": 0.2965724225784657
+    },
+    {
+      "id": "r05",
+      "question": "Does the video include an on-screen text overlay that explicitly frames the content as a subjective perspective, roleplay, or relatable scenario (typically indicated by phrases like 'POV:', 'Me when...', or 'ur that girl')?",
+      "weight": 0.15381187462578721,
+      "direction": "helps",
+      "share_yes": 0.0692201199815413,
+      "resid_yes": 0.5229852024729932,
+      "resid_no": -0.03889329715961792,
+      "hit_rate_yes": 0.24,
+      "hit_rate_no": 0.19732275656916212,
+      "selection_freq": 0.79,
+      "fold_support": 1,
+      "mean": 0.12413936317489617,
+      "sd": 0.21290849694975553
     }
   ],
   "evaluation": {
     "folds": {
-      "auc_checklist": [
-        0.6093704338662863,
-        0.01745586483501249
-      ],
-      "auc_all_questions_l1": [
-        0.6045019725697642,
-        0.028209066391274684
-      ],
-      "auc_tfidf": [
-        0.6593854634114932,
-        0.029332069056039356
-      ],
+      "n_folds": 2,
       "n_rules": [
         5.0,
         0.0
       ],
-      "oof_auc_checklist": 0.6073835993042809,
-      "n_folds": 2
+      "checklist": {
+        "spearman": [
+          0.18081638517220644,
+          0.026124840265577876
+        ],
+        "auc_top20_resid": [
+          0.6520500589157412,
+          0.050670373266392676
+        ],
+        "auc_group_label": [
+          0.6161709981475427,
+          0.017757573281028616
+        ]
+      },
+      "all_questions": {
+        "spearman": [
+          0.17227660122018426,
+          0.06333882026808507
+        ],
+        "auc_top20_resid": [
+          0.6324825858671381,
+          0.06572308652336917
+        ],
+        "auc_group_label": [
+          0.606666510334631,
+          0.03318062170000102
+        ]
+      },
+      "group_label_checklist": {
+        "spearman": [
+          0.15213689737583025,
+          0.04901098852881128
+        ],
+        "auc_top20_resid": [
+          0.6390816967147972,
+          0.061246298654679954
+        ],
+        "auc_group_label": [
+          0.6093704338662863,
+          0.01745586483501249
+        ]
+      },
+      "tfidf": {
+        "spearman": [
+          0.28834922473967417,
+          0.012648291682508694
+        ],
+        "auc_top20_resid": [
+          0.6877049808933864,
+          0.017485063482457708
+        ],
+        "auc_group_label": [
+          0.6645838549560661,
+          0.018756242446531346
+        ]
+      },
+      "tfidf_group_label": {
+        "spearman": [
+          0.2379789830653531,
+          0.006866782542153546
+        ],
+        "auc_top20_resid": [
+          0.6734779542263819,
+          0.03117186248208803
+        ],
+        "auc_group_label": [
+          0.6593854634114932,
+          0.029332069056039356
+        ]
+      },
+      "oof_spearman_checklist": 0.17765085413832013
     },
     "time_split": null,
     "calibration": [
       {
-        "pred": 0.1082660142934737,
-        "obs": 0.13636363636363635,
+        "pred": -0.6531182936241183,
+        "obs": -0.5681714850996573,
+        "top20": 0.07954545454545454,
         "n": 176
       },
       {
-        "pred": 0.15090953892473963,
-        "obs": 0.14857142857142858,
+        "pred": -0.28091994546758975,
+        "obs": 0.03447991149062453,
+        "top20": 0.15428571428571428,
         "n": 175
       },
       {
-        "pred": 0.17962466061236324,
-        "obs": 0.2057142857142857,
+        "pred": 0.004262402384233957,
+        "obs": -0.15442340218085265,
+        "top20": 0.14285714285714285,
         "n": 175
       },
       {
-        "pred": 0.23376781781689365,
-        "obs": 0.2571428571428571,
+        "pred": 0.2417685561319263,
+        "obs": 0.2837050421832095,
+        "top20": 0.22857142857142856,
         "n": 175
       },
       {
-        "pred": 0.33411897035602767,
-        "obs": 0.2742857142857143,
+        "pred": 0.6982069938826544,
+        "obs": 0.551364551870316,
+        "top20": 0.30857142857142855,
         "n": 175
       }
     ]

@@ -1,5 +1,11 @@
 """Build the SMP content checklist: a small set of YES/NO questions about a video
-that tell posts in the top 20% of their account-size group from the rest.
+that predict how much better or worse it did than its account size suggests.
+
+Target (residual): popularity minus the popularity expected from the account
+alone (a linear regression on log followers, following and videos posted). A
+positive residual means the post beat what its account size predicts. Earlier
+builds used a yes/no label, top 20% of popularity within one of 5 account-size
+groups; that label is still scored on the same splits for comparison.
 
 Stages (each cached in data/checklist/, so re-running resumes and skips work):
 
@@ -8,21 +14,26 @@ Stages (each cached in data/checklist/, so re-running resumes and skips work):
   generate  for each fold and the time split: the generator (GEN_MODELS, in
             priority order) writes candidate questions
             from a balanced sample (up to 300 YES + 300 NO) of that split's
-            TRAINING posts only, using RRF's question generator.
+            TRAINING posts only, using RRF's question generator. YES = top 20%
+            by residual. (fold0 and fold1 were generated earlier with the
+            group label as YES; both are training-only, so no leakage.)
   embed     Gemini embeddings of every question, to find near-duplicates.
   answer    Jev answers every unique question for every post (P(YES)).
   evaluate  per split: select a few questions on the training posts only
-            (stability selection with L1 logistic regression, at most --max-rules),
-            fit a logistic model on them, score the held-out posts. TF-IDF logistic
-            regression runs on the same splits as the reference.
+            (stability selection with the lasso on the residual, at most
+            --max-rules), fit a linear model on them, score the held-out posts:
+            Spearman with the residual, and ROC-AUC for the top 20% by residual.
+            The same selection on the old group label (L1 logistic) and TF-IDF
+            (ridge / logistic) run on the same splits for comparison.
   final     the same selection on all posts, with questions pooled from every
             split (near-duplicates merged); per question: weight, lift (hit rate
             with vs without) and in how many folds a similar question was chosen.
             Writes smp/analyzer/model.json (what the analyzer loads) and
             data/checklist/report.json (what the dashboard shows).
 
-Labels follow the split recipe: account groups and top-20% cutoffs are fitted on
-each split's training posts and applied unchanged to its test posts.
+Everything about the target follows the split recipe: the account regression,
+groups and cutoffs are fitted on each split's training posts and applied
+unchanged to its test posts.
 
 Run:
     python smp/checklist/build.py            # all stages
@@ -41,7 +52,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LinearRegression, LogisticRegression
+from scipy.stats import spearmanr
+from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 
@@ -128,7 +140,10 @@ def label_split(d: pd.DataFrame, train: np.ndarray) -> dict:
     cut = {g: float(np.quantile(d.popularity[train & (group == g)], 1 - TOP_FRAC))
            for g in range(1, N_GROUPS + 1)}
     y = np.array([d.popularity[i] >= cut[group[i]] for i in range(len(d))], dtype=int)
+    resid = d.popularity.to_numpy() - score
+    res_cut = float(np.quantile(resid[train], 1 - TOP_FRAC))
     return {"y": y, "group": group, "expected": score,
+            "resid": resid, "y_res": (resid >= res_cut).astype(int), "res_cut": res_cut,
             "model": {"intercept": float(m.intercept_), "coef": dict(zip(GROUP_INPUTS, map(float, m.coef_)))},
             "edges": [float(e) for e in edges], "cutoffs": cut}
 
@@ -275,50 +290,72 @@ async def answer(d: pd.DataFrame, questions: list[str]) -> pd.DataFrame:
 
 # --------------------------------------------------------------- selection
 
-def select(F: np.ndarray, y: np.ndarray, max_rules: int, n_boot: int = 100, pool: int = 20) -> dict:
+def _sparse(kind: str, strength: float):
+    """kind "reg": lasso on the residual (strength = alpha); "clf": L1 logistic
+    regression on a yes/no label (strength = C)."""
+    if kind == "reg":
+        return Lasso(alpha=strength, max_iter=10000)
+    return LogisticRegression(penalty="l1", C=strength, solver="liblinear", random_state=SEED)
+
+
+def select(F: np.ndarray, y: np.ndarray, max_rules: int, kind: str = "reg",
+           n_boot: int = 100, pool: int = 20) -> dict:
     """Stability selection, then a short list.
 
-    An L1 logistic regression with a penalty that keeps about `pool` questions is
-    refitted on 100 random halves of the training posts; each question's
-    selection frequency says how reliably it is picked. The `max_rules` most
-    frequently picked questions (each picked in at least half the resamples) form
-    the checklist, and a plain logistic regression is fitted on them.
+    A sparse model (lasso for the residual, L1 logistic for a yes/no label) with a
+    penalty that keeps about `pool` questions is refitted on 100 random halves of
+    the training posts; each question's selection frequency says how reliably it
+    is picked. The `max_rules` most frequently picked questions (each picked in at
+    least half the resamples) form the checklist, and a plain linear (or
+    logistic) model is fitted on them.
 
-    On the two folds, AUC was flat from 1 to 4 rules (0.615-0.618) and fell with
-    more (0.604 at 6, 0.590 at 12), so a short list loses nothing."""
+    With the group label on two folds, AUC was flat from 1 to 4 rules
+    (0.615-0.618) and fell with more (0.604 at 6, 0.590 at 12), so a short list
+    loses nothing."""
     mu, sd = np.nanmean(F, 0), np.nanstd(F, 0) + 1e-9
     Z = np.nan_to_num((F - mu) / sd)
-    C = 0.5
-    for c in np.logspace(-3, 1, 40):
-        m = LogisticRegression(penalty="l1", C=c, solver="liblinear", random_state=SEED).fit(Z, y)
-        if np.count_nonzero(m.coef_) > pool:
+    # strengths from strict to loose; keep the loosest that still keeps <= pool questions
+    grid = np.logspace(0, -3, 40) * np.std(y) if kind == "reg" else np.logspace(-3, 1, 40)
+    strength = grid[0]
+    for c in grid:
+        if np.count_nonzero(_sparse(kind, c).fit(Z, y).coef_) > pool:
             break
-        C = c
+        strength = c
     rng = np.random.default_rng(SEED)
     freq = np.zeros(F.shape[1])
     for _ in range(n_boot):
         idx = rng.choice(len(y), len(y) // 2, replace=False)
-        if y[idx].min() == y[idx].max():
+        if kind == "clf" and y[idx].min() == y[idx].max():
             continue
-        m = LogisticRegression(penalty="l1", C=C, solver="liblinear", random_state=SEED).fit(Z[idx], y[idx])
-        freq += (m.coef_[0] != 0)
+        freq += (np.ravel(_sparse(kind, strength).fit(Z[idx], y[idx]).coef_) != 0)
     freq /= n_boot
     order = np.argsort(-freq)
     chosen = [int(j) for j in order[:max_rules] if freq[j] >= 0.5] or [int(order[0])]
-    fit = LogisticRegression(C=1.0, max_iter=5000).fit(Z[:, chosen], y)
-    return {"chosen": chosen, "freq": freq, "mu": mu, "sd": sd, "model": fit, "C": float(C)}
+    fit = (LinearRegression() if kind == "reg" else LogisticRegression(C=1.0, max_iter=5000)).fit(Z[:, chosen], y)
+    return {"chosen": chosen, "freq": freq, "mu": mu, "sd": sd, "model": fit, "kind": kind,
+            "strength": float(strength), "coef": np.ravel(fit.coef_)}
 
 
 def score(sel: dict, F: np.ndarray) -> np.ndarray:
-    Z = np.nan_to_num((F - sel["mu"]) / sel["sd"])
-    return sel["model"].predict_proba(Z[:, sel["chosen"]])[:, 1]
+    Z = np.nan_to_num((F - sel["mu"]) / sel["sd"])[:, sel["chosen"]]
+    m = sel["model"]
+    return m.predict(Z) if sel["kind"] == "reg" else m.predict_proba(Z)[:, 1]
 
 
-def tfidf_auc(d, tr, te, y) -> float:
+def metrics(pred: np.ndarray, lab: dict, te: np.ndarray) -> dict:
+    """How well a score ranks held-out posts: by residual (Spearman), by top 20%
+    of residual (AUC), and by the old group label (AUC)."""
+    return {"spearman": float(spearmanr(pred, lab["resid"][te])[0]),
+            "auc_top20_resid": float(roc_auc_score(lab["y_res"][te], pred)),
+            "auc_group_label": float(roc_auc_score(lab["y"][te], pred))}
+
+
+def tfidf_scores(d, tr, te, lab) -> dict:
     vec = TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True, stop_words="english")
     Xtr, Xte = vec.fit_transform(d.model_text[tr]), vec.transform(d.model_text[te])
-    p = LogisticRegression(class_weight="balanced", max_iter=5000).fit(Xtr, y[tr]).predict_proba(Xte)[:, 1]
-    return float(roc_auc_score(y[te], p))
+    reg = Ridge(alpha=3.0).fit(Xtr, lab["resid"][tr]).predict(Xte)
+    clf = LogisticRegression(class_weight="balanced", max_iter=5000).fit(Xtr, lab["y"][tr]).predict_proba(Xte)[:, 1]
+    return {"residual": metrics(reg, lab, te), "group_label": metrics(clf, lab, te)}
 
 
 # ------------------------------------------------------------------ stages
@@ -332,7 +369,7 @@ async def run(args) -> None:
 
     if args.stage in ("all", "generate") and not args.use_available:
         print("generate")
-        res = await asyncio.gather(*(generate(d, s, splits[s], labels[s]["y"]) for s in names),
+        res = await asyncio.gather(*(generate(d, s, splits[s], labels[s]["y_res"]) for s in names),
                                    return_exceptions=True)
         failed = [s for s, r in zip(names, res) if isinstance(r, Exception)]
         if failed:
@@ -363,55 +400,70 @@ async def run(args) -> None:
     for s in names:
         tr = splits[s]
         te = splits["time_test"] if s == "time" else ~tr
-        y = labels[s]["y"]
+        lab = labels[s]
         Q = gens[s]
         F = A[Q].to_numpy(float)
-        sel = select(F[tr], y[tr], args.max_rules)
+        sel = select(F[tr], lab["resid"][tr], args.max_rules, "reg")
         p = score(sel, F[te])
         if s != "time":
             oof[te] = p
-        all_q = LogisticRegression(penalty="l1", C=sel["C"] * 3, solver="liblinear", random_state=SEED)
+        # every candidate question at once (looser lasso), for reference
         Zall = np.nan_to_num((F - sel["mu"]) / sel["sd"])
-        p_all = all_q.fit(Zall[tr], y[tr]).predict_proba(Zall[te])[:, 1]
+        p_all = Lasso(alpha=sel["strength"] / 3, max_iter=10000).fit(Zall[tr], lab["resid"][tr]).predict(Zall[te])
+        # the previous target: the same selection on the group label
+        old = select(F[tr], lab["y"][tr], args.max_rules, "clf")
         ev[s] = {
-            "n_train": int(tr.sum()), "n_test": int(te.sum()), "n_yes_test": int(y[te].sum()),
+            "n_train": int(tr.sum()), "n_test": int(te.sum()),
             "n_candidates": len(Q), "n_rules": len(sel["chosen"]),
             "rules": [Q[j] for j in sel["chosen"]],
-            "rule_signs": [float(np.sign(c)) for c in sel["model"].coef_[0]],
-            "auc_checklist": float(roc_auc_score(y[te], p)),
-            "auc_all_questions_l1": float(roc_auc_score(y[te], p_all)),
-            "auc_tfidf": tfidf_auc(d, tr, te, y),
+            "rule_signs": [float(np.sign(c)) for c in sel["coef"]],
+            "checklist": metrics(p, lab, te),
+            "all_questions": metrics(p_all, lab, te),
+            "group_label_checklist": {**metrics(score(old, F[te]), lab, te), "n_rules": len(old["chosen"])},
+            "tfidf": tfidf_scores(d, tr, te, lab),
         }
-        print(f"  {s}: {ev[s]['n_rules']} rules | checklist {ev[s]['auc_checklist']:.3f} | "
-              f"all questions {ev[s]['auc_all_questions_l1']:.3f} | tfidf {ev[s]['auc_tfidf']:.3f}")
-    summary = {k: [float(np.mean([ev[s][k] for s in folds])), float(np.std([ev[s][k] for s in folds]))]
-               for k in ("auc_checklist", "auc_all_questions_l1", "auc_tfidf", "n_rules")}
+        e = ev[s]
+        print(f"  {s}: {e['n_rules']} rules | Spearman: checklist {e['checklist']['spearman']:.3f}, "
+              f"group-label checklist {e['group_label_checklist']['spearman']:.3f}, tfidf {e['tfidf']['residual']['spearman']:.3f} | "
+              f"AUC top20 resid: checklist {e['checklist']['auc_top20_resid']:.3f}, "
+              f"group-label checklist {e['group_label_checklist']['auc_top20_resid']:.3f}, tfidf {e['tfidf']['residual']['auc_top20_resid']:.3f}")
 
-    # calibration of out-of-fold checklist scores (labels from each post's own fold)
-    y_oof = np.zeros(len(d), int)
+    def mean_sd(get):
+        v = [get(ev[s]) for s in folds]
+        return [float(np.mean(v)), float(np.std(v))]
+    summary = {"n_folds": len(folds), "n_rules": mean_sd(lambda e: e["n_rules"])}
+    for name, get in {"checklist": lambda e: e["checklist"], "all_questions": lambda e: e["all_questions"],
+                      "group_label_checklist": lambda e: e["group_label_checklist"],
+                      "tfidf": lambda e: e["tfidf"]["residual"],
+                      "tfidf_group_label": lambda e: e["tfidf"]["group_label"]}.items():
+        summary[name] = {m: mean_sd(lambda e, m=m: get(e)[m]) for m in ("spearman", "auc_top20_resid", "auc_group_label")}
+
+    # calibration of out-of-fold checklist scores (targets from each post's own fold)
+    r_oof = np.full(len(d), np.nan); t_oof = np.zeros(len(d), int)
     for s in folds:
-        y_oof[~splits[s]] = labels[s]["y"][~splits[s]]
+        te = ~splits[s]
+        r_oof[te] = labels[s]["resid"][te]; t_oof[te] = labels[s]["y_res"][te]
     seen = ~np.isnan(oof)
     bins = pd.qcut(oof[seen], 5, labels=False, duplicates="drop")
-    calib = [{"pred": float(oof[seen][bins == b].mean()), "obs": float(y_oof[seen][bins == b].mean()),
-              "n": int((bins == b).sum())} for b in sorted(set(bins))]
-    seen = ~np.isnan(oof)
-    summary["oof_auc_checklist"] = float(roc_auc_score(y_oof[seen], oof[seen]))
-    summary["n_folds"] = len(folds)
+    calib = [{"pred": float(oof[seen][bins == b].mean()), "obs": float(r_oof[seen][bins == b].mean()),
+              "top20": float(t_oof[seen][bins == b].mean()), "n": int((bins == b).sum())} for b in sorted(set(bins))]
+    summary["oof_spearman_checklist"] = float(spearmanr(oof[seen], r_oof[seen])[0])
 
     # ---- final: all posts, pooled questions
     print("final")
     lab = label_split(d, np.ones(len(d), bool))
-    y = lab["y"]
+    resid, y = lab["resid"], lab["y_res"]
     F = A[pooled].to_numpy(float)
-    sel = select(F, y, args.max_rules)
+    sel = select(F, resid, args.max_rules, "reg")
+    pred = score(sel, F)
+    # chance of the top 20% given the predicted residual (one-feature logistic), for the analyzer
+    top = LogisticRegression().fit(pred.reshape(-1, 1), y)
     E_pool = embed(pooled)
     rules = []
     for rank, j in enumerate(sel["chosen"]):
         q = pooled[j]
-        w = float(sel["model"].coef_[0][rank])
-        p = F[:, j]
-        yes = p >= 0.5
+        w = float(sel["coef"][rank])
+        yes = F[:, j] >= 0.5
         support = 0
         for s in folds:
             fq = ev[s]["rules"]
@@ -424,6 +476,8 @@ async def run(args) -> None:
             "id": f"r{rank + 1:02d}", "question": q, "weight": w,
             "direction": "helps" if w > 0 else "hurts",
             "share_yes": float(yes.mean()),
+            "resid_yes": float(resid[yes].mean()) if yes.any() else None,
+            "resid_no": float(resid[~yes].mean()) if (~yes).any() else None,
             "hit_rate_yes": float(y[yes].mean()) if yes.any() else None,
             "hit_rate_no": float(y[~yes].mean()) if (~yes).any() else None,
             "selection_freq": float(sel["freq"][j]),
@@ -435,11 +489,13 @@ async def run(args) -> None:
     model = {
         "created_with": {"generator": GEN_MODEL, "answerer": "jev", "jev_release": rel[0] if rel else "jev-latest",
                          "description_model": "gemini-3.5-flash", "description_prompt_version": "8d3a7a981f0c"},
-        "label": "top 20% of popularity within the post's account-size group",
-        "base_rate": float(y.mean()),
-        "group_model": lab["model"], "group_edges": lab["edges"],
-        "group_cutoffs": {str(k): v for k, v in lab["cutoffs"].items()},
-        "intercept": float(sel["model"].intercept_[0]),
+        "target": "residual: popularity minus the popularity expected from the account's size",
+        "label": "top 20% by residual",
+        "base_rate": float(y.mean()), "resid_sd": float(resid.std()), "res_cut": lab["res_cut"],
+        "group_model": lab["model"],
+        "intercept": float(sel["model"].intercept_),
+        "top20_model": {"intercept": float(top.intercept_[0]), "coef": float(top.coef_[0][0])},
+        "pred_quantiles": [float(v) for v in np.quantile(pred, np.linspace(0, 1, 101))],
         "rules": rules,
         "evaluation": {"folds": summary, "time_split": ev.get("time"), "calibration": calib},
         "n_posts": int(len(d)), "n_candidates": len(pooled),
@@ -447,19 +503,27 @@ async def run(args) -> None:
     MODEL_OUT.parent.mkdir(parents=True, exist_ok=True)
     MODEL_OUT.write_text(json.dumps(model, indent=2))
     # The dashboard's copy: the rules and evaluation, without the scaling numbers.
-    public = {k: v for k, v in model.items() if k not in ("group_model", "group_edges", "group_cutoffs", "intercept")}
+    public = {k: v for k, v in model.items()
+              if k not in ("group_model", "intercept", "top20_model", "pred_quantiles", "res_cut")}
     public["rules"] = [{k: v for k, v in r.items() if k not in ("mean", "sd")} for r in rules]
     DASHBOARD_OUT.write_text(json.dumps(public, indent=2))
     (WORK / "report.json").write_text(json.dumps({"splits": ev, "summary": summary, "calibration": calib,
                                                    "final_rules": rules, "n_candidates_pooled": len(pooled)}, indent=2))
-    print(f"\nfolds: checklist AUC {summary['auc_checklist'][0]:.3f} ± {summary['auc_checklist'][1]:.3f} "
-          f"({summary['n_rules'][0]:.1f} rules) | all questions {summary['auc_all_questions_l1'][0]:.3f} | "
-          f"tfidf {summary['auc_tfidf'][0]:.3f}")
+    sm = summary
+    print(f"\n{len(folds)} folds, Spearman with the residual: checklist {sm['checklist']['spearman'][0]:.3f} "
+          f"± {sm['checklist']['spearman'][1]:.3f} ({sm['n_rules'][0]:.1f} rules) | all questions "
+          f"{sm['all_questions']['spearman'][0]:.3f} | group-label checklist {sm['group_label_checklist']['spearman'][0]:.3f} | "
+          f"tfidf {sm['tfidf']['spearman'][0]:.3f}")
+    print(f"AUC, top 20% by residual: checklist {sm['checklist']['auc_top20_resid'][0]:.3f} | group-label checklist "
+          f"{sm['group_label_checklist']['auc_top20_resid'][0]:.3f} | tfidf {sm['tfidf']['auc_top20_resid'][0]:.3f}")
+    print(f"AUC, group label: checklist {sm['checklist']['auc_group_label'][0]:.3f} | group-label checklist "
+          f"{sm['group_label_checklist']['auc_group_label'][0]:.3f} | tfidf (logistic) {sm['tfidf_group_label']['auc_group_label'][0]:.3f}")
     if "time" in ev:
-        print(f"time split: checklist {ev['time']['auc_checklist']:.3f} | tfidf {ev['time']['auc_tfidf']:.3f}")
+        print(f"time split: checklist Spearman {ev['time']['checklist']['spearman']:.3f} | tfidf {ev['time']['tfidf']['residual']['spearman']:.3f}")
     print(f"final: {len(rules)} rules from {len(pooled)} pooled questions -> {MODEL_OUT}")
     for r in rules:
-        print(f"  {r['weight']:+.2f} [{r['fold_support']}/{len(folds)} folds] {r['question'][:110]}")
+        print(f"  {r['weight']:+.2f} [{r['fold_support']}/{len(folds)} folds] residual {r['resid_yes']:+.2f} vs "
+              f"{r['resid_no']:+.2f} | {r['share_yes']:.0%} of posts | {r['question'][:100]}")
 
 
 def main() -> None:

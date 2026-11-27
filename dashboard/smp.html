@@ -345,29 +345,48 @@ Video:
 
 <h2>5 &nbsp;Video analyzer (MVP)</h2>
 
-<p>The findings are turned into an internal tool: upload a video with its caption and account numbers, and get a
-  short checklist of content patterns that top posts for accounts of that size shared. <a href="analyzer.html">Open the
-  Video analyzer</a>.</p>
+<p>The findings are turned into an internal tool: upload a video (with its caption, music and post time) and get a short
+  checklist of content patterns linked to doing better than the account&rsquo;s size predicts. It reads content only, nothing
+  about the account. <a href="analyzer.html">Open the Video analyzer</a>.</p>
 
 <div class="grid">
-  <div class="stat"><b>4</b><span>rules in the checklist</span></div>
-  <div class="stat"><b>0.609</b><span>checklist ROC-AUC, 2-fold cross-validation</span></div>
-  <div class="stat"><b>0.659</b><span>TF-IDF on the same folds</span></div>
-  <div class="stat"><b>94</b><span>candidate questions</span></div>
+  <div class="stat"><b>5</b><span>rules in the checklist</span></div>
+  <div class="stat"><b>0.181</b><span>checklist Spearman with the gap, 2-fold cross-validation</span></div>
+  <div class="stat"><b>0.652</b><span>checklist ROC-AUC, top 20% by gap</span></div>
+  <div class="stat"><b>0.288</b><span>TF-IDF Spearman on the same folds</span></div>
 </div>
 
-<p class="muted" style="margin-top:14px">How it was built: candidate YES/NO questions were written per cross-validation fold
-  (grouped by user) from that fold&rsquo;s training posts only, Jev answered every question for every post, and stability
-  selection kept the questions picked most reliably. A short list scored as well as a long one (1&ndash;4 rules about 0.62,
-  12 rules 0.59), so the checklist keeps at most 5.</p>
+<p class="muted" style="margin-top:14px"><b>Target: the gap.</b> Each post&rsquo;s gap is its popularity minus the popularity
+  predicted from its account alone (a linear regression on log followers, following and videos posted, fitted on training
+  posts only). This replaced the earlier label (top 20% within one of 5 account-size groups), which let some account size leak
+  into the smallest and largest groups and threw away how far above or below a post landed.</p>
+<p class="muted">How it was built: candidate YES/NO questions were written per cross-validation fold (grouped by user) from that
+  fold&rsquo;s training posts only, Jev answered every question for every post, and stability selection with the lasso on the
+  gap kept the questions picked most reliably (at most 5); a linear model weights them.</p>
+
+<div class="card scroll"><table><thead><tr><th scope="col">Model (same 2 folds)</th><th scope="col">Spearman with gap</th>
+  <th scope="col">AUC, top 20% by gap</th><th scope="col">AUC, old label</th></tr></thead><tbody>
+  <tr><td>Checklist, gap target</td><td class="n">0.181</td><td class="n">0.652</td><td class="n">0.616</td></tr>
+  <tr><td>Checklist, old label</td><td class="n">0.152</td><td class="n">0.639</td><td class="n">0.609</td></tr>
+  <tr><td>TF-IDF, gap target</td><td class="n">0.288</td><td class="n">0.688</td><td class="n">0.665</td></tr>
+  <tr><td>TF-IDF, old label</td><td class="n">0.238</td><td class="n">0.673</td><td class="n">0.659</td></tr>
+</tbody></table></div>
+
+<p class="muted">The gap target scores higher for both models, even on the old label&rsquo;s own AUC. TF-IDF still ranks
+  posts better; five readable questions trade some accuracy for being interpretable. Gaps are in popularity points (SD
+  2.18).</p>
 
 <ul>
-<li>Is the video shot entirely from a first-person perspective, top-down angle, or off-camera viewpoint where the creator&#x27;s face is never visible to the audience? <span class="muted">(top 20%: 26% with, 15% without)</span></li><li>Does the video feature close-up footage of hands interacting with food, materials, or objects accompanied by tactile ASMR sound effects (such as scraping, crunching, tapping, or pouring)? <span class="muted">(top 20%: 34% with, 19% without)</span></li><li>Does the video include a spoken voiceover narration where the creator explicitly lists ingredients, measurements, or step-by-step instructions for preparing a meal or recipe? <span class="muted">(top 20%: 42% with, 19% without)</span></li><li>Does the video entirely avoid showing a person&#x27;s face clearly on camera, focusing instead on hands, physical objects, environments, or scenery for the full duration of the clip? <span class="muted">(top 20%: 27% with, 16% without)</span></li>
+<li>Is the video shot entirely from a first-person perspective, top-down angle, or off-camera viewpoint where the creator&#x27;s face is never visible to the audience? <span class="muted">(gap +0.35 with, &minus;0.29 without; top 20%: 27% with, 15% without; 45% of posts)</span></li>
+<li>Does the creator&#x27;s spoken or written language prominently feature culturally specific internet slang, exaggerated meme references, or hyperbolic hype terminology (e.g., &#x27;gatekeeping&#x27;, &#x27;S-tier&#x27;, &#x27;bussin&#x27;, &#x27;fye&#x27;) to describe the content? <span class="muted">(gap +0.44 with, &minus;0.04 without; top 20%: 24% with, 20% without; 8% of posts)</span></li>
+<li>Does the text overlay, caption, or voiceover explicitly frame the video as a time-saving &#x27;hack,&#x27; &#x27;tip,&#x27; or an &#x27;easy/lazy&#x27; solution to a common everyday task? <span class="muted">(gap +0.69 with, &minus;0.05 without; top 20%: 34% with, 19% without; 6% of posts)</span></li>
+<li>Does the background audio consist of a slow-paced, acoustic, or ambient music track specifically used to create a peaceful, sentimental, or cozy atmosphere? <span class="muted">(gap +0.39 with, &minus;0.07 without; top 20%: 28% with, 18% without; 16% of posts)</span></li>
+<li>Does the video include an on-screen text overlay that explicitly frames the content as a subjective perspective, roleplay, or relatable scenario (typically indicated by phrases like &#x27;POV:&#x27;, &#x27;Me when...&#x27;, or &#x27;ur that girl&#x27;)? <span class="muted">(gap +0.52 with, &minus;0.04 without; top 20%: 24% with, 20% without; 7% of posts)</span></li>
 </ul>
 
 <p class="muted">Questions were written by Gemini (the OpenAI account ran out of credits) and only 2 of the planned 5 folds
-  finished before the Gemini free-tier quota ran out; re-running <code>smp/checklist/build.py</code> later fills in the other
-  folds and the time check. Uploading needs the local server: <code>python smp/analyzer/serve.py</code>.</p>
+  ran, with no time check, so the rule list is not yet stable: each rule was picked in only one of the two folds. Uploading
+  needs the local server: <code>python smp/analyzer/serve.py</code>.</p>
 
 <footer>
   Data: <a href="https://huggingface.co/datasets/smpchallenge/SMP-Video">smpchallenge/SMP-Video</a>

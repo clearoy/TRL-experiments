@@ -7,11 +7,13 @@ Steps, all on the same footing as the training posts:
      (pipeline/make_ready.py).
   3. Ask Jev the checklist's questions about the post.
   4. Return the checklist: for each rule, the answer, whether it matches posts
-     that did better or worse than posts from similar-size accounts, and how
-     strong that pattern was in the data; plus an overall estimate, kept secondary.
+     that did better or worse than their account size predicts, and how strong
+     that pattern was in the data; plus an overall estimate, kept secondary:
+     the predicted gap to what the account's size predicts, where that falls
+     among the training posts, and the chance of the top 20% by that gap.
 
 Content only: nothing about the account is used. Account size only defined the
-training label (top 20% within an account-size group).
+training target (popularity minus what the account's size predicts).
 
 Run on the command line:
     python smp/analyzer/analyze.py video.mp4 --caption "..." --music "original sound"
@@ -163,22 +165,26 @@ async def ask_jev(model: dict, model_text: str) -> dict:
 
 
 def checklist(model: dict, answers: dict) -> dict:
-    items, logit = [], model["intercept"]
+    items, pred = [], model["intercept"]
     for r in model["rules"]:
         p = answers.get(r["id"])
         if p is None:
             items.append({**r, "answer": None, "status": "unanswered"})
             continue
         z = (p - r["mean"]) / r["sd"]
-        logit += r["weight"] * z
+        pred += r["weight"] * z
         present = p >= 0.5
         if r["direction"] == "helps":
             status = "match_hit" if present else "missing_hit"
         else:
             status = "match_weak" if present else "avoids_weak"
         items.append({**r, "answer": p, "present": present, "contribution": r["weight"] * z, "status": status})
-    prob = 1 / (1 + math.exp(-logit))
-    return {"items": items, "probability": prob}
+    t = model["top20_model"]
+    prob = 1 / (1 + math.exp(-(t["intercept"] + t["coef"] * pred)))
+    # midpoint rank, so a score shared by many training posts lands mid-tie
+    qs = model["pred_quantiles"][1:-1]
+    percentile = round((sum(pred > q + 1e-9 for q in qs) + sum(pred >= q - 1e-9 for q in qs)) / 2)
+    return {"items": items, "probability": prob, "predicted_gap": pred, "percentile": percentile}
 
 
 async def analyze(video: Path, caption: str = "", music: str = "", posted_at: datetime | None = None,
@@ -209,6 +215,7 @@ async def analyze(video: Path, caption: str = "", music: str = "", posted_at: da
     return {
         "video": {**row, "width": facts["width"], "height": facts["height"]},
         "probability": cl["probability"], "base_rate": model["base_rate"],
+        "predicted_gap": cl["predicted_gap"], "percentile": cl["percentile"],
         "checklist": cl["items"],
         "description": {k: v for k, v in rec.items() if not k.startswith("_")},
         "description_variant": rec.get("_variant"),
@@ -228,7 +235,8 @@ def main() -> None:
     if a.json:
         print(json.dumps(res, indent=2, default=str))
         return
-    print(f"\nEstimate {res['probability']:.0%} (typical {res['base_rate']:.0%})\n")
+    print(f"\nPredicted gap {res['predicted_gap']:+.2f} (above {res['percentile']}% of training posts) | "
+          f"top-20% chance {res['probability']:.0%} (typical {res['base_rate']:.0%})\n")
     labels = {"match_hit": "✓ matches hits", "missing_hit": "· missing", "match_weak": "✗ matches weaker posts",
               "avoids_weak": "✓ avoids", "unanswered": "? unanswered"}
     for it in res["checklist"]:

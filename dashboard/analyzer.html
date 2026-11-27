@@ -100,8 +100,8 @@ details.raw pre{white-space:pre-wrap;max-height:420px;overflow:auto}
     <div class="error hidden" id="err"></div>
   </div>
   <p class="muted" style="margin:14px 0 0;font-size:13px">Content only: the analyzer reads the video, caption, music and post time,
-    nothing about the account. The rules were learned by comparing each post with posts from accounts of a similar size, so
-    they describe content that did better than its account size would suggest. One analysis takes about a minute.</p>
+    nothing about the account. The rules were learned from how far each training post landed above or below the popularity
+    its account&rsquo;s size predicts, so they describe content that did better than its account size would suggest. One analysis takes about a minute.</p>
 </form>
 
 <div id="result" class="hidden">
@@ -128,6 +128,7 @@ details.raw pre{white-space:pre-wrap;max-height:420px;overflow:auto}
 <script>
 const $ = id => document.getElementById(id);
 const pct = x => x == null ? '–' : Math.round(100 * x) + '%';
+const gap = x => x == null ? '–' : (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let MODEL = null, NFOLDS = 5;
 
@@ -142,8 +143,10 @@ const ORDER = ['match_hit', 'avoids_weak', 'match_weak', 'missing_hit', 'unanswe
 
 function ruleLine(r) {
   const parts = [];
+  if (r.resid_yes != null && r.resid_no != null)
+    parts.push(`vs. what the account size predicts: ${gap(r.resid_yes)} with this, ${gap(r.resid_no)} without`);
   if (r.hit_rate_yes != null && r.hit_rate_no != null)
-    parts.push(`top 20% for their account size: ${pct(r.hit_rate_yes)} of posts with this, ${pct(r.hit_rate_no)} without`);
+    parts.push(`top 20%: ${pct(r.hit_rate_yes)} with, ${pct(r.hit_rate_no)} without`);
   return parts.join(' · ');
 }
 
@@ -153,32 +156,49 @@ async function loadModel() {
   NFOLDS = ev.n_folds || 5;
   $('subtitle').textContent = `Checks a video against ${n} content rules learned from ${MODEL.n_posts.toLocaleString()} US English short videos · internal tool`;
   $('rules-intro').innerHTML = `The ${n} questions the analyzer asks, chosen from ${MODEL.n_candidates} candidates written by
-    <code>${esc(MODEL.created_with.generator)}</code> and answered by Jev. &ldquo;Helps&rdquo; means posts with it were more often in
-    the top 20% of their account-size group (base rate ${pct(MODEL.base_rate)}). Rates are from all posts.`;
-  let t = '<thead><tr><th scope="col">#</th><th scope="col">Question</th><th scope="col">Direction</th><th scope="col">Top-20% rate with</th><th scope="col">without</th><th scope="col">Share of posts</th></tr></thead><tbody>';
+    <code>${esc(MODEL.created_with.generator)}</code> and answered by Jev. Each post&rsquo;s <b>gap</b> is its popularity minus the
+    popularity its account&rsquo;s size predicts (followers, following and videos posted); the average gap is 0 and its spread
+    (SD) is ${MODEL.resid_sd.toFixed(2)}. &ldquo;Helps&rdquo; means posts with it had a higher gap. &ldquo;Top 20%&rdquo; is the share of posts
+    whose gap was in the highest fifth (typical: ${pct(MODEL.base_rate)}). Numbers are from all posts.`;
+  let t = `<thead><tr><th scope="col">#</th><th scope="col">Question</th><th scope="col">Direction</th>
+    <th scope="col">Gap with</th><th scope="col">without</th><th scope="col">Top 20% with</th><th scope="col">without</th>
+    <th scope="col">Share of posts</th></tr></thead><tbody>`;
   MODEL.rules.forEach((r, i) => {
     t += `<tr><td class="n">${i + 1}</td><td class="wrap-cell">${esc(r.question)}</td><td>${r.direction}</td>
+      <td class="n">${gap(r.resid_yes)}</td><td class="n">${gap(r.resid_no)}</td>
       <td class="n">${pct(r.hit_rate_yes)}</td><td class="n">${pct(r.hit_rate_no)}</td><td class="n">${pct(r.share_yes)}</td></tr>`;
   });
   $('rules').innerHTML = t + '</tbody>';
 
   const ts = MODEL.evaluation.time_split, cal = MODEL.evaluation.calibration;
-  const timeTile = ts ? `<div class="stat"><b>${ts.auc_checklist.toFixed(3)}</b><span>checklist on the latest 20% of posts (time check)</span></div>`
+  const f3 = v => `${v[0].toFixed(3)}`;
+  const timeTile = ts ? `<div class="stat"><b>${ts.checklist.spearman.toFixed(3)}</b><span>checklist Spearman on the latest 20% of posts (time check)</span></div>`
                       : `<div class="stat"><b>&ndash;</b><span>time check not run yet</span></div>`;
+  const row = (name, k, note) => `<tr><td class="wrap-cell">${name}</td><td class="n">${f3(ev[k].spearman)}</td>
+    <td class="n">${f3(ev[k].auc_top20_resid)}</td><td class="n">${f3(ev[k].auc_group_label)}</td><td class="wrap-cell muted">${note}</td></tr>`;
   $('reliab').innerHTML = `
     <div class="grid">
-      <div class="stat"><b>${ev.auc_checklist[0].toFixed(3)}</b><span>checklist ROC-AUC, mean of ${NFOLDS} folds (&plusmn; ${ev.auc_checklist[1].toFixed(3)})</span></div>
-      <div class="stat"><b>${ev.auc_tfidf[0].toFixed(3)}</b><span>TF-IDF word model on the same folds (not interpretable)</span></div>
+      <div class="stat"><b>${f3(ev.checklist.spearman)}</b><span>checklist Spearman with the gap, mean of ${NFOLDS} folds (&plusmn; ${ev.checklist.spearman[1].toFixed(3)})</span></div>
+      <div class="stat"><b>${f3(ev.checklist.auc_top20_resid)}</b><span>checklist ROC-AUC for the top 20% by gap</span></div>
+      <div class="stat"><b>${f3(ev.tfidf.spearman)}</b><span>TF-IDF word model Spearman on the same folds (not interpretable)</span></div>
       ${timeTile}
-      <div class="stat"><b>${n}</b><span>rules in the final checklist</span></div>
     </div>
-    <p class="muted" style="margin-top:14px">ROC-AUC: 0.5 is chance, 1.0 is perfect. Each fold picks its rules from questions written using
-      only its own training posts, then is scored on posts it never saw. Using every candidate question instead of a short list scores
-      ${ev.auc_all_questions_l1[0].toFixed(3)}; on the folds, 1 to 4 rules scored as well as any longer list.</p>
+    <p class="muted" style="margin-top:14px">Spearman: how well the score ranks held-out posts by their gap (0 is no relation, 1 is
+      perfect). ROC-AUC: 0.5 is chance, 1.0 is perfect. Each fold picks its rules from questions written using only its own training
+      posts, then is scored on posts it never saw.</p>
+    <h3>Compared on the same folds</h3>
+    <div class="card scroll"><table><thead><tr><th scope="col">Model</th><th scope="col">Spearman with gap</th>
+      <th scope="col">AUC, top 20% by gap</th><th scope="col">AUC, old group label</th><th scope="col">Note</th></tr></thead><tbody>
+      ${row('Checklist, gap target (this one)', 'checklist', `${ev.n_rules[0].toFixed(0)} rules`)}
+      ${row('Checklist, old target', 'group_label_checklist', 'top 20% within one of 5 account-size groups')}
+      ${row('Every candidate question', 'all_questions', 'gap target, no short list')}
+      ${row('TF-IDF, gap target', 'tfidf', 'word model, not interpretable')}
+      ${row('TF-IDF, old target', 'tfidf_group_label', 'word model, not interpretable')}
+    </tbody></table></div>
     <h3>Calibration of the overall estimate</h3>
-    <div class="card scroll"><table><thead><tr><th scope="col">Posts grouped by estimate</th><th scope="col">Average estimate</th>
-      <th scope="col">Actually in the top 20%</th><th scope="col">Posts</th></tr></thead><tbody>
-      ${cal.map((c, i) => `<tr><td>Fifth ${i + 1}</td><td class="n">${pct(c.pred)}</td><td class="n">${pct(c.obs)}</td><td class="n">${c.n}</td></tr>`).join('')}
+    <div class="card scroll"><table><thead><tr><th scope="col">Held-out posts grouped by predicted gap</th><th scope="col">Average predicted gap</th>
+      <th scope="col">Actual gap</th><th scope="col">Actually in the top 20%</th><th scope="col">Posts</th></tr></thead><tbody>
+      ${cal.map((c, i) => `<tr><td>Fifth ${i + 1}</td><td class="n">${gap(c.pred)}</td><td class="n">${gap(c.obs)}</td><td class="n">${pct(c.top20)}</td><td class="n">${c.n}</td></tr>`).join('')}
     </tbody></table></div>
     <p class="muted">Read the checklist as patterns, not guarantees: they are associations in 2,167 US English posts from 2022&ndash;23,
       described by Gemini and judged by Jev, and adding a pattern to a video does not by itself make it perform better.</p>`;
@@ -213,8 +233,9 @@ function render(res) {
     }
   }
   $('groups').innerHTML = html;
-  $('estimate').innerHTML = `Overall estimate, for reference: <b>${pct(res.probability)}</b> chance of being in the top 20% of posts from
-    accounts of a similar size (typical: ${pct(res.base_rate)}), judged on content alone. The estimate is rough; the checklist above is the main output.`;
+  $('estimate').innerHTML = `Overall estimate, for reference: predicted gap <b>${gap(res.predicted_gap)}</b> versus what its account size
+    predicts, around the ${res.percentile}th percentile of training posts; about <b>${pct(res.probability)}</b> chance of the top 20% by gap
+    (typical: ${pct(res.base_rate)}). Judged on content alone. The estimate is rough; the checklist above is the main output.`;
   $('raw').textContent = res.model_text;
   $('result').classList.remove('hidden');
   $('result').scrollIntoView({behavior: 'smooth'});
